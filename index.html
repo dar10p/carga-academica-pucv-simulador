@@ -14,6 +14,7 @@
       color: var(--ink); background: var(--wash);
     }
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
     body { margin: 0; }
     button, input, select { font: inherit; }
     .topbar { background: var(--navy); color: white; padding: 24px max(20px, calc((100vw - 1260px) / 2)); }
@@ -46,7 +47,7 @@
     .seg input { display: none; }
     .seg input:checked + span { color: white; }
     .seg label:has(input:checked) { background: var(--navy); color: white; }
-    .summary { position: sticky; top: 14px; }
+    .summary { position: sticky; top: 14px; max-height: calc(100vh - 28px); overflow-y: auto; }
     .hero { background: linear-gradient(145deg, var(--navy), var(--navy-2)); color: white; padding: 18px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     .hero .k { font-size: .72rem; text-transform: uppercase; letter-spacing: .07em; color: #ebc57d; font-weight: 800; }
     .hero .v { font-size: 2.2rem; font-weight: 850; letter-spacing: -.04em; line-height: 1.1; }
@@ -66,7 +67,13 @@
     .pill.ok { background: #e2f4ed; color: var(--ok); }
     .pill.no { background: #fdecea; color: var(--danger); }
     .callout { border-left: 4px solid var(--gold); background: #fffbf1; padding: 10px 12px; border-radius: 6px; font-size: .86rem; line-height: 1.45; }
-    @media (max-width: 960px) { .layout { grid-template-columns: 1fr; } .summary { position: static; order: -1; } }
+    .envio { border-top: 1px solid var(--line); padding-top: 14px; display: grid; gap: 10px; }
+    .envio h3 { margin: 0; font-size: .92rem; }
+    .envio input[type="text"] { width: 100%; border: 1px solid #bdc8d5; border-radius: 8px; padding: 7px 8px; }
+    .copy-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .copy-msg { font-size: .8rem; color: var(--ok); font-weight: 600; }
+    .copy-msg.warn { color: var(--danger); }
+    @media (max-width: 960px) { .layout { grid-template-columns: 1fr; } .summary { position: static; order: -1; max-height: none; } }
     @media (max-width: 640px) { .grid3, .checks { grid-template-columns: 1fr; } .course { grid-template-columns: 1fr 1fr; } }
   </style>
 </head>
@@ -158,6 +165,17 @@
       </table>
       <div class="callout" id="libres"></div>
       <p class="hint">Las horas reales son estimaciones con parámetros publicados; donde no hay evidencia se usa la misma cifra que reconoce la PUCV. El servicio no reconocido (correo, trámites, exámenes de tesis) no tiene casilla en la calculadora oficial.</p>
+      <div class="envio">
+        <h3>Enviar su resultado</h3>
+        <div class="field"><label for="facultad">Facultad</label><select id="facultad"><option value="">— Seleccione —</option></select></div>
+        <div class="field"><label for="unidad">Unidad académica</label><select id="unidad" disabled><option value="">— Seleccione primero la facultad —</option></select></div>
+        <div class="field" id="unidad-otra-wrap" hidden><label for="unidad-otra">Indique su unidad</label><input id="unidad-otra" type="text" maxlength="120" autocomplete="off"></div>
+        <div class="copy-row">
+          <button class="btn primary" id="copiar" type="button">Copiar tabla</button>
+          <span class="copy-msg" id="copy-msg" role="status"></span>
+        </div>
+        <p class="hint">Copia la tabla con su facultad y unidad, el escenario y la fecha. Péguela en un correo o chat para enviárnosla. No se guarda ni se envía nada automáticamente.</p>
+      </div>
     </div>
   </aside>
 </main>
@@ -166,6 +184,7 @@
 <script src="parametros.js"></script>
 <script src="perfiles.js"></script>
 <script src="real.js"></script>
+<script src="unidades.js"></script>
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
@@ -310,6 +329,7 @@ function calcular() {
     if (c > 0) costo += re[k] * m / c; else alcanzable = false;
   }
   const libres = 40 - costo;
+  ultimo = { cred, re, credTot, nivel, modo, costo, libres, alcanzable };
   $("#libres").innerHTML = alcanzable
     ? `Cumplir los cuatro mínimos con este perfil cuesta <strong>${fmt(costo)} h reales</strong> (incluido el servicio no reconocido). De las <strong>26 h</strong> que el modelo declara de libre disposición quedan <strong>${fmt(libres)} h</strong>.`
     : `Con este perfil alguna dimensión no tiene horas reconocidas, de modo que el costo de sus mínimos no puede estimarse.`;
@@ -338,7 +358,130 @@ function limpiar(recalc = true) {
   if (recalc) { addCourse(); calcular(); }
 }
 
+// ---- Facultad / unidad académica y copia de la tabla ----
+let ultimo = null;
+const OTRA = "__otra__";
+const NIVEL_TXT = { bajo: "bajo", media: "media", central: "moda", alto: "alto" };
+const store = {
+  get: k => { try { return localStorage.getItem(k); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* sin almacenamiento */ } },
+};
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function renderUnidades() {
+  const f = $("#facultad");
+  for (const { facultad } of PUCVUnidades) f.add(new Option(facultad, facultad));
+  f.add(new Option("Otra / prefiero no indicar", OTRA));
+  f.addEventListener("change", () => { llenarUnidades(); guardarUnidad(); });
+  $("#unidad").addEventListener("change", () => { $("#unidad-otra-wrap").hidden = $("#unidad").value !== OTRA; guardarUnidad(); });
+  $("#unidad-otra").addEventListener("input", guardarUnidad);
+  // Restaurar la última elección en este navegador.
+  const fac = store.get("pucv-facultad");
+  if (fac && [...f.options].some(o => o.value === fac)) {
+    f.value = fac; llenarUnidades();
+    const ua = store.get("pucv-unidad");
+    if (ua && [...$("#unidad").options].some(o => o.value === ua)) $("#unidad").value = ua;
+    $("#unidad-otra").value = store.get("pucv-unidad-otra") || "";
+    $("#unidad-otra-wrap").hidden = $("#unidad").value !== OTRA;
+  }
+}
+
+function llenarUnidades() {
+  const fac = $("#facultad").value, u = $("#unidad");
+  u.innerHTML = "";
+  if (!fac) { u.add(new Option("— Seleccione primero la facultad —", "")); u.disabled = true; $("#unidad-otra-wrap").hidden = true; return; }
+  u.disabled = false;
+  if (fac === OTRA) { u.add(new Option("Otra (indicar abajo)", OTRA)); u.disabled = true; }
+  else {
+    u.add(new Option("— Seleccione —", ""));
+    for (const ua of PUCVUnidades.find(x => x.facultad === fac).unidades) u.add(new Option(ua, ua));
+    u.add(new Option("Otra unidad (indicar abajo)", OTRA));
+  }
+  $("#unidad-otra-wrap").hidden = u.value !== OTRA;
+}
+
+function guardarUnidad() {
+  store.set("pucv-facultad", $("#facultad").value);
+  store.set("pucv-unidad", $("#unidad").value);
+  store.set("pucv-unidad-otra", $("#unidad-otra").value);
+}
+
+function unidadElegida() {
+  const fac = $("#facultad").value, ua = $("#unidad").value, otra = $("#unidad-otra").value.trim();
+  return {
+    facultad: !fac ? "" : fac === OTRA ? "Otra / no indicada" : fac,
+    unidad: ua === OTRA ? (otra || "Otra / no indicada") : ua,
+  };
+}
+
+function filasResultado() {
+  const { cred, re, credTot } = ultimo;
+  const filas = DIM.map(([k, lab]) => [lab, fmt(cred[k].total), fmt(re[k]), cred.cumplimientoMinimos[k] ? "cumple" : "falta"]);
+  filas.push(["Servicio no reconocido", "—", fmt(re.servicio_no_reconocido), ""]);
+  filas.push(["Otras actividades", fmt(cred.otrasActividades), fmt(re.otras), ""]);
+  filas.push(["Total", fmt(credTot), fmt(re.total), ""]);
+  return filas;
+}
+
+function contenidoCopia() {
+  const { facultad, unidad } = unidadElegida();
+  const { nivel, modo, costo, libres, alcanzable } = ultimo;
+  const fecha = new Date().toLocaleDateString("es-CL");
+  const meta = [
+    ["Facultad", facultad || "no indicada"],
+    ["Unidad académica", unidad || "no indicada"],
+    ["Escenario", `${NIVEL_TXT[nivel]}, ${modo === "anual" ? "promedio anual" : "semana lectiva"}`],
+    ["Fecha", fecha],
+  ];
+  const cab = ["Dimensión", "Reconocidas", "Reales", "Mínimo"];
+  const filas = filasResultado();
+  const nota = alcanzable
+    ? `Cumplir los cuatro mínimos cuesta ${fmt(costo)} h reales; de las 26 h de libre disposición quedan ${fmt(libres)} h.`
+    : "Alguna dimensión no tiene horas reconocidas; no se puede estimar el costo de los mínimos.";
+  const url = location.href.split("#")[0];
+
+  const texto = ["Simulador de carga académica PUCV", ...meta.map(([k, v]) => `${k}: ${v}`), "",
+    cab.join(" | "), cab.map(() => "---").join(" | "), ...filas.map(f => f.join(" | ")), "", nota, url].join("\n");
+
+  const td = (v, i, tag = "td") => `<${tag} style="border:1px solid #ccc;padding:4px 8px;text-align:${i ? "right" : "left"}">${esc(v)}</${tag}>`;
+  const html = `<p><strong>Simulador de carga académica PUCV</strong><br>${meta.map(([k, v]) => `${esc(k)}: ${esc(v)}`).join("<br>")}</p>`
+    + `<table style="border-collapse:collapse;font-family:sans-serif;font-size:13px">`
+    + `<thead><tr>${cab.map((c, i) => td(c, i, "th")).join("")}</tr></thead>`
+    + `<tbody>${filas.map((f, j) => `<tr${j === filas.length - 1 ? ' style="font-weight:bold"' : ""}>${f.map((v, i) => td(v, i)).join("")}</tr>`).join("")}</tbody></table>`
+    + `<p>${esc(nota)}<br><a href="${esc(url)}">${esc(url)}</a></p>`;
+  return { texto, html, faltaUnidad: !facultad || !unidad };
+}
+
+async function copiarTabla() {
+  if (!ultimo) return;
+  const { texto, html, faltaUnidad } = contenidoCopia();
+  const msg = $("#copy-msg");
+  let ok = false;
+  try {
+    if (navigator.clipboard && window.ClipboardItem) {
+      await navigator.clipboard.write([new ClipboardItem({
+        "text/plain": new Blob([texto], { type: "text/plain" }),
+        "text/html": new Blob([html], { type: "text/html" }),
+      })]);
+      ok = true;
+    } else if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(texto); ok = true; }
+  } catch { /* se intenta el método antiguo */ }
+  if (!ok) {
+    const ta = document.createElement("textarea");
+    ta.value = texto; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    try { ok = document.execCommand("copy"); } catch { ok = false; }
+    ta.remove();
+  }
+  msg.classList.toggle("warn", !ok || faltaUnidad);
+  msg.textContent = !ok ? "No se pudo copiar; seleccione la tabla manualmente."
+    : faltaUnidad ? "Copiado, pero sin facultad o unidad indicada." : "Copiado. Péguelo en su correo o chat.";
+  clearTimeout(copiarTabla.t); copiarTabla.t = setTimeout(() => { msg.textContent = ""; }, 5000);
+}
+
 renderStatic();
+renderUnidades();
+$("#copiar").addEventListener("click", copiarTabla);
 $("#add-course").addEventListener("click", () => { if (document.querySelectorAll(".course").length < 15) { addCourse(); calcular(); } });
 $("#reset").addEventListener("click", () => limpiar(true));
 document.addEventListener("input", calcular);
