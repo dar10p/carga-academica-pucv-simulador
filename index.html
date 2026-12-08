@@ -166,15 +166,16 @@
       <div class="callout" id="libres"></div>
       <p class="hint">Las horas reales son estimaciones con parámetros publicados; donde no hay evidencia se usa la misma cifra que reconoce la PUCV. El servicio no reconocido (correo, trámites, exámenes de tesis) no tiene casilla en la calculadora oficial.</p>
       <div class="envio">
-        <h3>Copiar su resultado</h3>
+        <h3>Copiar o descargar su resultado</h3>
         <div class="field"><label for="facultad">Facultad</label><select id="facultad"><option value="">— Seleccione —</option></select></div>
         <div class="field"><label for="unidad">Unidad académica</label><select id="unidad" disabled><option value="">— Seleccione primero la facultad —</option></select></div>
         <div class="field" id="unidad-otra-wrap" hidden><label for="unidad-otra">Seleccione su unidad</label><input id="unidad-otra" type="text" maxlength="120" autocomplete="off"></div>
         <div class="copy-row">
           <button class="btn primary" id="copiar" type="button">Copiar tabla</button>
+          <button class="btn" id="csv" type="button">Descargar CSV</button>
           <span class="copy-msg" id="copy-msg" role="status"></span>
         </div>
-        <p class="hint">Copia la tabla con su facultad y unidad, el escenario y la fecha.</p>
+        <p class="hint">Copia la tabla con su facultad y unidad, el escenario y la fecha. El CSV contiene lo mismo en una sola fila, junto con los datos ingresados, y puede adjuntarse a un correo.</p>
       </div>
     </div>
   </aside>
@@ -479,8 +480,54 @@ async function copiarTabla() {
   clearTimeout(copiarTabla.t); copiarTabla.t = setTimeout(() => { msg.textContent = ""; }, 5000);
 }
 
+// Una fila por persona: los archivos recibidos se pueden concatenar sin editar.
+// Separador coma, decimales con punto y UTF-8 con BOM (Excel lo reconoce).
+function filaCSV() {
+  const { facultad, unidad } = unidadElegida();
+  const { cred, re, credTot, nivel, modo, costo, libres, alcanzable } = ultimo;
+  const r2 = x => Math.round(Number(x || 0) * 100) / 100;
+  const hoy = new Date(), pad = n => String(n).padStart(2, "0");
+  const fila = {
+    fecha: `${hoy.getFullYear()}-${pad(hoy.getMonth() + 1)}-${pad(hoy.getDate())}`,
+    facultad, unidad_academica: unidad,
+    escenario: NIVEL_TXT[nivel], periodo: modo === "anual" ? "promedio anual" : "semana lectiva",
+  };
+  for (const [k] of DIM) {
+    fila[`${k}_reconocidas`] = r2(cred[k].total);
+    fila[`${k}_reales`] = r2(re[k]);
+    fila[`${k}_minimo`] = cred.cumplimientoMinimos[k] ? "cumple" : "falta";
+  }
+  Object.assign(fila, {
+    servicio_no_reconocido_reales: r2(re.servicio_no_reconocido),
+    otras_reconocidas: r2(cred.otrasActividades), otras_reales: r2(re.otras),
+    total_reconocidas: r2(credTot), total_reales: r2(re.total),
+    costo_minimos_reales: alcanzable ? r2(costo) : "", horas_libres_restantes: alcanzable ? r2(libres) : "",
+    entradas_json: JSON.stringify(leer()),
+  });
+  return fila;
+}
+
+function descargarCSV() {
+  if (!ultimo) return;
+  const fila = filaCSV();
+  const campo = v => typeof v === "number" ? String(v) : `"${String(v).replace(/"/g, '""')}"`;
+  const csv = "\uFEFF" + Object.keys(fila).join(",") + "\r\n" + Object.values(fila).map(campo).join(",") + "\r\n";
+  const slug = (fila.unidad_academica || "sin_unidad").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^A-Za-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 60);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `carga_PUCV_${slug}_${fila.fecha}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  const msg = $("#copy-msg"), falta = !fila.facultad || !fila.unidad_academica;
+  msg.classList.toggle("warn", falta);
+  msg.textContent = falta ? "CSV descargado, pero sin facultad o unidad indicada." : "CSV descargado.";
+  clearTimeout(copiarTabla.t); copiarTabla.t = setTimeout(() => { msg.textContent = ""; }, 5000);
+}
+
 renderStatic();
 renderUnidades();
+$("#csv").addEventListener("click", descargarCSV);
 $("#copiar").addEventListener("click", copiarTabla);
 $("#add-course").addEventListener("click", () => { if (document.querySelectorAll(".course").length < 15) { addCourse(); calcular(); } });
 $("#reset").addEventListener("click", () => limpiar(true));
